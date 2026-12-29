@@ -8,6 +8,12 @@ spring:
   application:
     name: hmdp
 
+  task:
+    scheduling:
+      # 关单、归还库存和 Kafka 待发核对互不阻塞。
+      pool:
+        size: 3
+
   datasource:
     driver-class-name: com.mysql.jdbc.Driver
     url: jdbc:mysql://127.0.0.1:3306/hm_dianping?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
@@ -53,6 +59,13 @@ logging:
 # SECKILL_RATE_LIMIT_WINDOW_SECONDS=10
 # SECKILL_RATE_LIMIT_MAX_REQUESTS=100
 seckill:
+  order:
+    scan-interval-ms: 10000
+    batch-size: 100
+  stock-return:
+    scan-interval-ms: 1000
+    batch-size: 100
+    retry-seconds: 30
   outbox:
     # 发送结果未知时重新核对，Kafka 已确认则给下游约 5 分钟的消费重试留出时间。
     retry-after-ms: 30000

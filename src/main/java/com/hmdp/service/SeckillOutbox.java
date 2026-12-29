@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Objects;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_COUPON_KEY;
+import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_KEY;
 
 /** 预扣成功即记录待发订单。Kafka ACK 只延后核对，MySQL 建单才结束重试。 */
 @Slf4j
@@ -53,7 +54,7 @@ public class SeckillOutbox {
 
     public int reserveAndSend(Long orderId, Long userId, Long voucherId, long windowSeconds, long maxRequests) {
         List<String> keys = Arrays.asList(SECKILL_COUPON_KEY + voucherId,
-                "seckill:orders:" + voucherId + ":" + userId, "seckill:rate:" + voucherId, RECORD + orderId, DUE);
+                SECKILL_ORDER_KEY + voucherId + ":" + userId, "seckill:rate:" + voucherId, RECORD + orderId, DUE);
         Long result = redis.execute(RESERVE, keys, String.valueOf(windowSeconds), String.valueOf(maxRequests),
                 orderId.toString(), userId.toString(), voucherId.toString(), String.valueOf(retryAfterMs));
         int code = Objects.requireNonNull(result, "秒杀预扣结果为空").intValue();
