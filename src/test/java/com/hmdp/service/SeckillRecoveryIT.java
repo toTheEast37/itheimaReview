@@ -5,9 +5,11 @@ import com.hmdp.dto.Result;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.utils.UserHolder;
 import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.WebApplicationType;
@@ -17,11 +19,14 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
-import org.springframework.kafka.core.KafkaTemplate;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.Properties;
 import java.util.concurrent.Callable;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -66,9 +71,11 @@ class SeckillRecoveryIT {
 
     @BeforeAll
     void restartAfterPreDebit() throws Exception {
+        Files.createDirectories(Paths.get("target/surefire-reports"));
         String java = new File(System.getProperty("java.home"), "bin/java").getPath();
         Process child = new ProcessBuilder(java, "-cp", System.getProperty("surefire.test.class.path"),
-                CrashingProducer.class.getName()).inheritIO().start();
+                CrashingProducer.class.getName()).redirectErrorStream(true)
+                .redirectOutput(new File("target/surefire-reports/seckill-child.log")).start();
         try {
             assertTrue(child.waitFor(40, SECONDS), "预扣子进程未按时退出");
             assertEquals(42, child.exitValue(), "子进程没有在 Kafka 发送前退出");
@@ -124,30 +131,52 @@ class SeckillRecoveryIT {
         KafkaListenerEndpointRegistry listeners = app.getBean(KafkaListenerEndpointRegistry.class);
         listeners.stop();
         long id;
-        RecordMetadata duplicate;
+        TopicPartition partition = new TopicPartition("seckill_topic", 0);
+        long duplicateOffset;
         try {
             id = reserve(103);
             await("未收到 Kafka ACK", () -> "SENT".equals(redis.opsForHash().get(RECORD + id, "status")));
             await("SENT 超时后未重新认领", () -> attempts(id) >= 2);
             assertEquals(0, count(103));
             assertReserved(id, 103);
-            KafkaTemplate<String, String> kafka = app.getBean(KafkaTemplate.class);
-            String payload = "{\"orderId\":" + id + ",\"userId\":" + USER + ",\"goodsId\":103}";
-            duplicate = kafka.send("seckill_topic", String.valueOf(id), payload)
-                    .get(15, SECONDS).getRecordMetadata();
+            duplicateOffset = awaitDuplicate(partition, id);
         } finally {
             listeners.start();
         }
         // 等消费组提交越过重复消息的位点，避免第一条消息刚建单时就提前通过。
-        TopicPartition partition = new TopicPartition(duplicate.topic(), duplicate.partition());
         try (AdminClient admin = AdminClient.create(Collections.singletonMap("bootstrap.servers", "127.0.0.1:9092"))) {
             await("消费组未处理到重复投递的消息", () -> {
                 OffsetAndMetadata committed = admin.listConsumerGroupOffsets("seckill-it")
                         .partitionsToOffsetAndMetadata().get(10, SECONDS).get(partition);
-                return committed != null && committed.offset() > duplicate.offset();
+                return committed != null && committed.offset() > duplicateOffset;
             });
         }
         assertCompleted(id, 103);
+    }
+
+    // 独立读取测试分区，确认初次投递和定时补发都到达 Kafka，且不改变业务消费组的位点。
+    private long awaitDuplicate(TopicPartition partition, long id) {
+        Properties props = new Properties();
+        props.put("bootstrap.servers", "127.0.0.1:9092");
+        props.put("enable.auto.commit", "false");
+        try (KafkaConsumer<String, String> observer = new KafkaConsumer<>(props,
+                new StringDeserializer(), new StringDeserializer())) {
+            observer.assign(Collections.singletonList(partition));
+            observer.seekToBeginning(Collections.singletonList(partition));
+            long deadline = System.nanoTime() + SECONDS.toNanos(30);
+            String first = null;
+            while (System.nanoTime() < deadline) {
+                for (ConsumerRecord<String, String> record : observer.poll(Duration.ofMillis(500))) {
+                    if (!String.valueOf(id).equals(record.key())) continue;
+                    if (first != null) {
+                        assertEquals(first, record.value(), "补发消息内容发生变化");
+                        return record.offset();
+                    }
+                    first = record.value();
+                }
+            }
+            return fail("Kafka 未收到同一订单的两次投递");
+        }
     }
 
     private long reserve(long voucherId) {
@@ -165,7 +194,8 @@ class SeckillRecoveryIT {
 
     private void broker(String operation) throws Exception {
         Process process = new ProcessBuilder("docker", operation, System.getenv("SECKILL_KAFKA_CONTAINER"))
-                .inheritIO().start();
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(
+                        new File("target/surefire-reports/seckill-broker.log"))).start();
         assertTrue(process.waitFor(15, SECONDS), operation);
         assertEquals(0, process.exitValue(), operation);
     }
