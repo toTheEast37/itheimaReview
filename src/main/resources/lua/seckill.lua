@@ -6,11 +6,16 @@
              Hash 中保存 start、end、stock 三个动态字段。
     KEYS[2]：当前用户的抢购成功标记，例如 seckill:orders:10:1001
     KEYS[3]：当前优惠券的限流 ZSET，例如 seckill:rate:10
+    KEYS[4]：本次订单的待发记录 Hash
+    KEYS[5]：待核对订单 ZSET，member 为订单 ID，score 为下次核对时间（毫秒）
 
     ARGV 参数（Java 传入的普通值）：
     ARGV[1]：滑动窗口长度，单位为秒，例如 10
     ARGV[2]：一个窗口内允许通过的最大请求数，例如 100
     ARGV[3]：本次请求的唯一编号，这里直接使用预生成的订单 ID
+    ARGV[4]：用户 ID
+    ARGV[5]：优惠券 ID
+    ARGV[6]：未收到 Kafka 确认时，多久后重新核对（毫秒）
 
     返回值约定：
      0：抢购资格获取成功
@@ -30,12 +35,14 @@ local rateLimitKey = KEYS[3]
 local windowSeconds = tonumber(ARGV[1])
 local maxRequests = tonumber(ARGV[2])
 local requestId = ARGV[3]
+local retryAfter = tonumber(ARGV[6])
 
 -- 防御性检查：配置缺失、配置小于 1 或请求编号为空时，直接返回异常码。
 -- 这样可以避免错误配置导致 Lua 在 Redis 中执行时报错。
 if not windowSeconds or windowSeconds < 1
         or not maxRequests or maxRequests < 1
-        or not requestId then
+        or not requestId or not ARGV[4] or not ARGV[5]
+        or not retryAfter or retryAfter < 1 then
     return -1
 end
 
@@ -58,6 +65,9 @@ end
 local startTs = tonumber(startStr)
 local endTs = tonumber(endStr)
 local stock = tonumber(stockStr)
+if not startTs or not endTs or not stock then
+    return -1
+end
 
 -- 先判断活动时间。未开始或已结束的请求不进入限流 ZSET，避免产生无用记录。
 if nowSeconds < startTs then
@@ -147,6 +157,12 @@ if stock <= 0 then
     return 3
 end
 
+-- Lua 运行出错不会撤销已执行的写操作，先排除键类型错误和订单 ID 冲突。
+local indexType = redis.call('TYPE', KEYS[5]).ok
+if (indexType ~= 'none' and indexType ~= 'zset') or redis.call('EXISTS', KEYS[4]) == 1 then
+    return -1
+end
+
 -- 所有校验均通过后，在 Redis 中预扣一份库存。
 -- 整个脚本由 Redis 原子执行，因此不会出现多个请求同时把库存扣成负数的问题。
 redis.call('HINCRBY', couponKey, 'stock', -1)
@@ -158,7 +174,12 @@ if userFlagTtl < 60 then
     userFlagTtl = 60
 end
 
-redis.call('SET', userFlagKey, '1', 'EX', userFlagTtl)
+redis.call('SET', userFlagKey, requestId, 'EX', userFlagTtl)
+
+-- 所有 ID 保持字符串，避免 Lua 数字损失长整型精度。未确认建单前不设置过期时间。
+redis.call('HSET', KEYS[4], 'userId', ARGV[4], 'voucherId', ARGV[5],
+        'status', 'PENDING', 'attempt', '1')
+redis.call('ZADD', KEYS[5], nowMilliseconds + retryAfter, requestId)
 
 -- 返回 0 表示成功获取资格，Java 随后会把订单消息发送到 Kafka。
 return 0

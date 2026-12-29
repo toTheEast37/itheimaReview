@@ -4,10 +4,8 @@ import com.hmdp.dto.Result;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.service.ISeckillVoucherService;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
+import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -41,19 +39,8 @@ public class VoucherRedisService {
             return Result.fail("优惠券不存在");
         }
 
-        Map<String, String> map = new HashMap<>();
-        Integer stock = voucher.getStock();
-        map.put("stock", stock == null ? "0" : String.valueOf(stock));
-
-        long startEpoch = voucher.getBeginTime() == null ? 0L : voucher.getBeginTime()
-                .atZone(ZoneId.systemDefault())
-                .toEpochSecond();
-        long endEpoch = voucher.getEndTime() == null ? 0L : voucher.getEndTime().atZone(ZoneId.systemDefault()).toEpochSecond();
-        map.put("start", String.valueOf(startEpoch));
-        map.put("end", String.valueOf(endEpoch));
-
         String key = COUPON_KEY_PREFIX + voucherId;
-        stringRedisTemplate.opsForHash().putAll(key, map);
+        preloadVoucher(key, voucher);
 
         return Result.ok("已加载到 Redis: " + key);
     }
@@ -69,19 +56,26 @@ public class VoucherRedisService {
         }
         for (SeckillVoucher voucher : list) {
             Long id = voucher.getVoucherId();
-            if (id == null) continue;
-            Map<String, String> map = new HashMap<>();
-            Integer stock = voucher.getStock();
-            map.put("stock", stock == null ? "0" : String.valueOf(stock));
-            long startEpoch = voucher.getBeginTime() == null ? 0L : voucher.getBeginTime().atZone(ZoneId.systemDefault()).toEpochSecond();
-            long endEpoch = voucher.getEndTime() == null ? 0L : voucher.getEndTime().atZone(ZoneId.systemDefault()).toEpochSecond();
-            map.put("start", String.valueOf(startEpoch));
-            map.put("end", String.valueOf(endEpoch));
-            String key = COUPON_KEY_PREFIX + id;
-            stringRedisTemplate.opsForHash().putAll(key, map);
+            if (id != null) {
+                preloadVoucher(COUPON_KEY_PREFIX + id, voucher);
+            }
         }
         return Result.ok("所有优惠券已加载到 Redis");
     }
 
+    private void preloadVoucher(String key, SeckillVoucher voucher) {
+        ZoneId zone = ZoneId.systemDefault();
+        long startEpoch = voucher.getBeginTime() == null ? 0L : voucher.getBeginTime().atZone(zone).toEpochSecond();
+        long endEpoch = voucher.getEndTime() == null ? 0L : voucher.getEndTime().atZone(zone).toEpochSecond();
+        Map<String, String> times = new HashMap<>();
+        times.put("start", String.valueOf(startEpoch));
+        times.put("end", String.valueOf(endEpoch));
+
+        HashOperations<String, String, String> hash = stringRedisTemplate.opsForHash();
+        hash.putAll(key, times);
+        // 只初始化缺失的库存字段，保留 Redis 中已预扣的库存。
+        Integer stock = voucher.getStock();
+        hash.putIfAbsent(key, "stock", stock == null ? "0" : String.valueOf(stock));
+    }
 }
 

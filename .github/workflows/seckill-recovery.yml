@@ -1,0 +1,87 @@
+name: Seckill recovery
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: seckill_it
+          MYSQL_USER: seckill
+          MYSQL_PASSWORD: local-it-only
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=3s --health-timeout=3s --health-retries=15
+      kafka:
+        image: apache/kafka:3.9.1
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd="/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"
+          --health-interval=10s --health-timeout=10s --health-retries=12
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+          cache: maven
+      - name: Prepare isolated order tables and Kafka topic
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          KAFKA_CONTAINER: ${{ job.services.kafka.id }}
+        run: |
+          # Reuse only the two table definitions. MySQL 8 strict mode rejects legacy zero dates.
+          sed -n '/^CREATE TABLE `tb_seckill_voucher`/,/^).*ENGINE/p; /^CREATE TABLE `tb_voucher_order`/,/^).*ENGINE/p' src/main/resources/db/hmdp.sql |
+            sed "s/ DEFAULT '0000-00-00 00:00:00'//g" |
+            docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE"'
+          docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+          INSERT INTO tb_seckill_voucher (voucher_id, stock, begin_time, end_time)
+          VALUES (101, 2, NOW() - INTERVAL 1 HOUR, NOW() + INTERVAL 1 HOUR),
+                 (102, 2, NOW() - INTERVAL 1 HOUR, NOW() + INTERVAL 1 HOUR),
+                 (103, 2, NOW() - INTERVAL 1 HOUR, NOW() + INTERVAL 1 HOUR);
+          SQL
+          docker exec "$KAFKA_CONTAINER" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+            --create --topic seckill_topic --partitions 1 --replication-factor 1
+      - name: Run unit, Redis and recovery tests
+        env:
+          SECKILL_TEST_REDIS_PORT: '6379'
+          SECKILL_KAFKA_CONTAINER: ${{ job.services.kafka.id }}
+          MYSQL_USERNAME: seckill
+          MYSQL_PASSWORD: local-it-only
+          REDIS_HOST: 127.0.0.1
+          KAFKA_HOST: 127.0.0.1:9092
+          TZ: UTC
+        run: |
+          mvn -B -ntp -Dtest=SeckillConsumerTest,SeckillPublisherTest,SeckillOutboxRedisTest,SeckillRecoveryIT test
+          grep -q 'skipped="0"' target/surefire-reports/TEST-com.hmdp.service.SeckillRecoveryIT.xml
+          grep -q 'skipped="0"' target/surefire-reports/TEST-com.hmdp.service.SeckillOutboxRedisTest.xml
+      - name: Save test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seckill-test-reports
+          path: target/surefire-reports/
+          retention-days: 7

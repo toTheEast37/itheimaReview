@@ -53,6 +53,12 @@ logging:
 # SECKILL_RATE_LIMIT_WINDOW_SECONDS=10
 # SECKILL_RATE_LIMIT_MAX_REQUESTS=100
 seckill:
+  outbox:
+    # 发送结果未知时重新核对，Kafka 已确认则给下游约 5 分钟的消费重试留出时间。
+    retry-after-ms: 30000
+    confirm-after-ms: 360000
+    scan-interval-ms: 5000
+    batch-size: 50
   rate-limit:
     window-seconds: ${SECKILL_RATE_LIMIT_WINDOW_SECONDS:10}
     max-requests: ${SECKILL_RATE_LIMIT_MAX_REQUESTS:100}
