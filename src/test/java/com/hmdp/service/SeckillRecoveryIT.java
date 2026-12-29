@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.Properties;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -345,6 +346,39 @@ class SeckillRecoveryIT {
             assertPaid(Long.parseLong(id), 113);
         } finally {
             redis.delete(session);
+        }
+    }
+
+    @Test
+    @Order(12)
+    void competingTimeoutWorkersReturnStockOnlyOnce() throws Exception {
+        long id = createOrder(114);
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<Boolean> close = () -> {
+            ready.countDown();
+            assertTrue(start.await(10, SECONDS));
+            return orders.closeExpiredOrder(id);
+        };
+        try {
+            Future<Boolean> first = workers.submit(close);
+            Future<Boolean> second = workers.submit(close);
+            assertTrue(ready.await(10, SECONDS));
+            // 持有订单行锁时放行两个线程，提交后由各自的 MySQL 事务竞争关单。
+            new TransactionTemplate(app.getBean(PlatformTransactionManager.class)).executeWithoutResult(tx -> {
+                db.update("UPDATE tb_voucher_order SET expire_time=NOW() WHERE id=?", id);
+                start.countDown();
+            });
+            boolean closedByFirst = first.get(15, SECONDS);
+            boolean closedBySecond = second.get(15, SECONDS);
+            // Spring 定时任务也在运行，允许第三个竞争者先关单。
+            assertFalse(closedByFirst && closedBySecond);
+            assertEquals(4, orders.getById(id).getStatus().intValue());
+            assertReturned(id, 114);
+            assertFalse(orders.closeExpiredOrder(id));
+        } finally {
+            workers.shutdownNow();
         }
     }
 

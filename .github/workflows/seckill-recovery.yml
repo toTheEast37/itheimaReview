@@ -71,7 +71,7 @@ jobs:
           DELETE FROM tb_voucher_order WHERE id=1;
           INSERT INTO tb_seckill_voucher (voucher_id, stock, begin_time, end_time)
           WITH RECURSIVE vouchers AS (
-            SELECT 101 AS id UNION ALL SELECT id + 1 FROM vouchers WHERE id < 113
+            SELECT 101 AS id UNION ALL SELECT id + 1 FROM vouchers WHERE id < 114
           )
           SELECT id, 2, NOW() - INTERVAL 1 HOUR, NOW() + INTERVAL 1 HOUR FROM vouchers;
           SQL
