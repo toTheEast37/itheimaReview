@@ -24,6 +24,7 @@ public class RedisConstants {
 
     // 秒杀券 Redis hash key 前缀（字段：stock/start/end，供 Lua 脚本与券列表回填使用）
     public static final String SECKILL_COUPON_KEY = "seckill:coupon:";
+    public static final String SECKILL_ORDER_KEY = "seckill:orders:";
     public static final String BLOG_LIKED_KEY = "blog:liked:";
     public static final String FEED_KEY = "feed:";
     public static final String SHOP_GEO_KEY = "shop:geo:";

@@ -1270,15 +1270,27 @@ CREATE TABLE `tb_voucher_order`  (
   `pay_type` tinyint(1) UNSIGNED NOT NULL DEFAULT 1 COMMENT '支付方式 1：余额支付；2：支付宝；3：微信',
   `status` tinyint(1) UNSIGNED NOT NULL DEFAULT 1 COMMENT '订单状态，1：未支付；2：已支付；3：已核销；4：已取消；5：退款中；6：已退款',
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '下单时间',
+  `expire_time` timestamp NOT NULL COMMENT '支付截止时间',
   `pay_time` timestamp NULL DEFAULT NULL COMMENT '支付时间',
   `use_time` timestamp NULL DEFAULT NULL COMMENT '核销时间',
   `refund_time` timestamp NULL DEFAULT NULL COMMENT '退款时间',
   `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  PRIMARY KEY (`id`) USING BTREE
+  PRIMARY KEY (`id`) USING BTREE,
+  KEY `idx_order_expire` (`status`, `expire_time`)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci ROW_FORMAT = Compact;
 
--- ----------------------------
--- Records of tb_voucher_order
--- ----------------------------
+DROP TABLE IF EXISTS `tb_stock_outbox`;
+CREATE TABLE `tb_stock_outbox` (
+  `order_id` bigint(20) NOT NULL COMMENT '一笔关单只产生一次库存归还',
+  `user_id` bigint(20) UNSIGNED NOT NULL,
+  `voucher_id` bigint(20) UNSIGNED NOT NULL,
+  `end_time` timestamp NOT NULL COMMENT '关单时的活动截止时间',
+  `status` tinyint UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 待处理，1 已处理或已无需归还',
+  `retry_count` int UNSIGNED NOT NULL DEFAULT 0 COMMENT '处理失败次数',
+  `next_retry_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`order_id`),
+  KEY `idx_stock_due` (`status`, `next_retry_time`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '关单后归还 Redis 库存';
 
 SET FOREIGN_KEY_CHECKS = 1;

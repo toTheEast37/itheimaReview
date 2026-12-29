@@ -2,7 +2,9 @@ package com.hmdp.service;
 
 import com.hmdp.dto.SeckillMessageDTO;
 import com.hmdp.entity.SeckillVoucher;
+import com.hmdp.entity.StockReturn;
 import com.hmdp.entity.VoucherOrder;
+import com.hmdp.mapper.StockOutboxMapper;
 import com.hmdp.mapper.VoucherOrderMapper;
 import com.hmdp.service.impl.VoucherRedisService;
 import org.junit.jupiter.api.AfterAll;
@@ -17,6 +19,7 @@ import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -165,6 +168,52 @@ class SeckillOutboxRedisTest {
         assertFalse(redis.hasKey(FLAG));
         assertFalse(redis.hasKey(RECORD));
         verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void redisReturnCanBeReplayedAfterLostCompletionAndDoesNotRoundOrderIds() {
+        reserve();
+        StockOutboxMapper tasks = mock(StockOutboxMapper.class);
+        StockReturnJob job = returnJob(tasks, Instant.now().getEpochSecond() + 3600);
+        doThrow(new IllegalStateException("完成状态未落库")).doReturn(1).when(tasks).complete(ID);
+        job.returnDueStock();
+        assertFalse(redis.hasKey(FLAG));
+        assertEquals("1", redis.opsForHash().get(COUPON, "stock"));
+        job.returnDueStock();
+        assertEquals("1", redis.opsForHash().get(COUPON, "stock"));
+        // 这两个大整数在 Lua 转为 double 后会相同。
+        assertEquals(0, outbox.reserveAndSend(ID + 1, 22L, 33L, 10, 100));
+        job.returnDueStock();
+        assertEquals(String.valueOf(ID + 1), redis.opsForValue().get(FLAG));
+        assertEquals("0", redis.opsForHash().get(COUPON, "stock"));
+        verify(tasks, times(3)).complete(ID);
+        redis.delete("seckill:outbox:order:" + (ID + 1));
+    }
+
+    @Test
+    void returnAfterSaleIsNoOpAndMissingStockDoesNotCreateInventory() {
+        reserve();
+        StockOutboxMapper tasks = mock(StockOutboxMapper.class);
+        returnJob(tasks, Instant.now().getEpochSecond() - 1).returnDueStock();
+        assertReserved();
+        verify(tasks).complete(ID);
+
+        redis.opsForHash().delete(COUPON, "stock");
+        returnJob(tasks, Instant.now().getEpochSecond() + 3600).returnDueStock();
+        verify(tasks).recordFailure(ID);
+        assertFalse(redis.opsForHash().hasKey(COUPON, "stock"));
+        assertEquals(ID.toString(), redis.opsForValue().get(FLAG));
+    }
+
+    private StockReturnJob returnJob(StockOutboxMapper tasks, long endEpoch) {
+        StockReturn item = new StockReturn();
+        item.setOrderId(ID);
+        item.setVoucherId(33L);
+        item.setUserId(22L);
+        item.setEndEpoch(endEpoch);
+        when(tasks.findDue(10)).thenReturn(Collections.singletonList(item));
+        when(tasks.claim(ID, 30)).thenReturn(1);
+        return new StockReturnJob(tasks, redis, 10, 30);
     }
 
     private void reserve() {

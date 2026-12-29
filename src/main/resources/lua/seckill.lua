@@ -73,7 +73,8 @@ end
 if nowSeconds < startTs then
     return 1
 end
-if nowSeconds > endTs then
+-- 截止秒起停止抢购，与资格标记 TTL、关单归还消息的截止时间一致。
+if nowSeconds >= endTs then
     return 2
 end
 

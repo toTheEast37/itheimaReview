@@ -3,8 +3,8 @@ package com.hmdp.controller;
 
 import com.hmdp.dto.Result;
 import com.hmdp.service.IVoucherOrderService;
-import com.hmdp.service.impl.VoucherOrderServiceImpl;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,17 +20,31 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/voucher-order")
+@RequiredArgsConstructor
 public class VoucherOrderController {
 
-    @Autowired
-    private IVoucherOrderService voucherOrderService;
+    private final IVoucherOrderService voucherOrderService;
 
     @PostMapping("seckill/{id}")
     public Result seckillVoucher(@PathVariable("id") Long voucherId) {
+        Result result = voucherOrderService.seckillVoucher(voucherId);
+        // 浏览器会将大整数舍入。查单、支付和取消都需要使用原始订单号。
+        return result.getSuccess() ? Result.ok(result.getData().toString()) : result;
+    }
 
+    @GetMapping("/{id}")
+    public Result queryOrder(@PathVariable("id") Long orderId) {
+        return voucherOrderService.queryOrder(orderId);
+    }
 
+    /** 仅模拟支付确认，无真实扣款。 */
+    @PostMapping("/{id}/pay")
+    public Result payOrder(@PathVariable("id") Long orderId) {
+        return voucherOrderService.payOrder(orderId);
+    }
 
-
-        return voucherOrderService.seckillVoucher(voucherId);
+    @PostMapping("/{id}/cancel")
+    public Result cancelOrder(@PathVariable("id") Long orderId) {
+        return voucherOrderService.cancelOrder(orderId);
     }
 }
